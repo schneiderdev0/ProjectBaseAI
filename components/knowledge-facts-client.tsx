@@ -153,11 +153,10 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
               </form>
             ) : (
               <>
-                <h3 className="font-medium text-slate-100">{fact.title}</h3>
                 <p className="mt-1 text-xs text-ink-soft">
                   {isOwner ? "Вы" : "Участник команды"} · {new Date(fact.created_at).toLocaleDateString("ru-RU")}
                 </p>
-                <p className="mt-2 line-clamp-3 text-sm text-slate-300">{fact.original_text}</p>
+                <p className="mt-2 text-sm text-slate-300">{fact.original_text}</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(fact.tags ?? []).map((tag) => (
                     <span
