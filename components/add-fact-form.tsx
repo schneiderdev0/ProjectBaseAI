@@ -129,27 +129,38 @@ export function AddFactForm() {
         onChange={(event) => setText(event.target.value)}
         required
         placeholder="Опишите важный контекст, решение или договоренность..."
-        className="w-full resize-none rounded-xl border border-line bg-white px-4 py-3 text-sm outline-none transition focus:border-brand"
+        className="w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-slate-100 outline-none transition focus:border-cyan-400"
       />
       <button
         type="submit"
         disabled={loading}
-        className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+        className="rounded-xl bg-cyan-400 px-4 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {loading ? "Сохранение..." : "Сохранить факт"}
+        {loading ? (
+          <span className="inline-flex items-center gap-2">
+            Сохранение
+            <span className="flex items-center gap-1">
+              <span className="loader-dot h-1.5 w-1.5 rounded-full bg-slate-900" />
+              <span className="loader-dot h-1.5 w-1.5 rounded-full bg-slate-900" />
+              <span className="loader-dot h-1.5 w-1.5 rounded-full bg-slate-900" />
+            </span>
+          </span>
+        ) : (
+          "Сохранить факт"
+        )}
       </button>
 
       {status ? <p className="text-sm text-emerald-700">{status}</p> : null}
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
 
       {createdFact ? (
-        <article className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-          <p className="text-sm font-medium text-emerald-900">{createdFact.title}</p>
+        <article className="rounded-xl border border-cyan-400/40 bg-cyan-500/10 p-3">
+          <p className="text-sm font-medium text-cyan-200">{createdFact.title}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             {createdFact.tags.map((tag) => (
               <span
                 key={tag}
-                className="rounded-full border border-emerald-300 bg-white px-2 py-1 text-xs text-emerald-800"
+                className="rounded-full border border-cyan-400/50 bg-slate-900 px-2 py-1 text-xs text-cyan-300"
               >
                 #{tag}
               </span>

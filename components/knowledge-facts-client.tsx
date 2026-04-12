@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 
@@ -126,14 +125,14 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
         const isLoading = fact.id === loadingId;
 
         return (
-          <article key={fact.id} className="rounded-xl border border-line bg-white p-4">
+          <article key={fact.id} className="rounded-xl border border-slate-800 bg-slate-950 p-4">
             {isEditing ? (
               <form onSubmit={(event) => saveEdit(event, fact.id)} className="space-y-3">
                 <textarea
                   rows={5}
                   value={draftText}
                   onChange={(event) => setDraftText(event.target.value)}
-                  className="w-full resize-none rounded-lg border border-line px-3 py-2 text-sm outline-none"
+                  className="w-full resize-none rounded-lg border border-line bg-slate-950 px-3 py-2 text-sm outline-none"
                 />
                 <div className="flex gap-2">
                   <button
@@ -146,7 +145,7 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
                   <button
                     type="button"
                     onClick={cancelEditing}
-                    className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium"
+                    className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-200"
                   >
                     Отмена
                   </button>
@@ -154,20 +153,19 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
               </form>
             ) : (
               <>
-                <h3 className="font-medium text-slate-900">{fact.title}</h3>
+                <h3 className="font-medium text-slate-100">{fact.title}</h3>
                 <p className="mt-1 text-xs text-ink-soft">
                   {isOwner ? "Вы" : "Участник команды"} · {new Date(fact.created_at).toLocaleDateString("ru-RU")}
                 </p>
-                <p className="mt-2 line-clamp-3 text-sm text-slate-700">{fact.original_text}</p>
+                <p className="mt-2 line-clamp-3 text-sm text-slate-300">{fact.original_text}</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {(fact.tags ?? []).map((tag) => (
-                    <Link
+                    <span
                       key={tag}
-                      href={`/knowledge?tag=${encodeURIComponent(tag)}`}
-                      className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800"
+                      className="rounded-full border border-cyan-400/50 bg-cyan-500/10 px-2 py-1 text-xs font-medium text-cyan-300"
                     >
                       #{tag}
-                    </Link>
+                    </span>
                   ))}
                 </div>
 
@@ -176,7 +174,7 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
                     <button
                       type="button"
                       onClick={() => startEditing(fact)}
-                      className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium"
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm font-medium text-slate-200"
                     >
                       Редактировать
                     </button>

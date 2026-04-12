@@ -61,12 +61,12 @@ export function useToast() {
 
 function toastClassName(kind: ToastKind) {
   if (kind === "success") {
-    return "pointer-events-auto rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 shadow-sm";
+    return "pointer-events-auto rounded-xl border border-cyan-400/50 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100 shadow-sm";
   }
 
   if (kind === "error") {
-    return "pointer-events-auto rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900 shadow-sm";
+    return "pointer-events-auto rounded-xl border border-red-400/50 bg-red-500/10 px-4 py-3 text-sm text-red-100 shadow-sm";
   }
 
-  return "pointer-events-auto rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 shadow-sm";
+  return "pointer-events-auto rounded-xl border border-line bg-surface-strong px-4 py-3 text-sm text-slate-100 shadow-sm";
 }

@@ -43,29 +43,29 @@ export default function RegisterPage() {
 
   return (
     <>
-      <h1 className="text-2xl font-semibold">Регистрация</h1>
-      <p className="mt-2 text-sm text-ink-soft">Создайте аккаунт для работы с общей базой знаний.</p>
+      <h1 className="text-2xl font-semibold text-slate-100">Регистрация</h1>
+      <p className="mt-2 text-sm text-slate-400">Создайте аккаунт для работы с общей базой знаний.</p>
 
       <form onSubmit={onSubmit} className="mt-6 space-y-3">
-        <label className="block text-sm font-medium">
+        <label className="block text-sm font-medium text-slate-300">
           Email
           <input
             type="email"
             required
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 outline-none transition focus:border-brand"
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-cyan-400"
           />
         </label>
 
-        <label className="block text-sm font-medium">
+        <label className="block text-sm font-medium text-slate-300">
           Пароль
           <input
             type="password"
             required
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 outline-none transition focus:border-brand"
+            className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-cyan-400"
           />
         </label>
 
@@ -74,15 +74,15 @@ export default function RegisterPage() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-brand px-4 py-2 font-semibold text-brand-ink disabled:cursor-not-allowed disabled:opacity-60"
+          className="w-full rounded-xl bg-cyan-400 px-4 py-2 font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {loading ? "Создание..." : "Создать аккаунт"}
         </button>
       </form>
 
-      <p className="mt-5 text-sm text-ink-soft">
+      <p className="mt-5 text-sm text-slate-400">
         Уже есть аккаунт?{" "}
-        <Link href="/auth/login" className="font-medium text-brand">
+        <Link href="/auth/login" className="font-medium text-cyan-300">
           Войти
         </Link>
       </p>

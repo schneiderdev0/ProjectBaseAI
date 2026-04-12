@@ -28,7 +28,7 @@ export default function RootLayout({
       lang="ru"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-base-100 text-slate-900">
+      <body className="min-h-full bg-slate-950 text-slate-100">
         <ToastProvider>{children}</ToastProvider>
       </body>
     </html>

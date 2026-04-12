@@ -88,23 +88,45 @@ export function SearchForm() {
           onChange={(event) => setQuery(event.target.value)}
           required
           placeholder="Как настроен процесс деплоя?"
-          className="w-full rounded-xl border border-line bg-white px-4 py-3 text-sm outline-none transition focus:border-brand"
+          className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-slate-100 outline-none transition focus:border-cyan-400"
         />
         <button
           type="submit"
           disabled={loading}
-          className="rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-brand-ink disabled:cursor-not-allowed disabled:opacity-60"
+          className="rounded-xl bg-cyan-400 px-4 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {loading ? "Поиск..." : "Найти ответ"}
+          {loading ? (
+            <span className="inline-flex items-center gap-2">
+              Поиск
+              <span className="flex items-center gap-1">
+                <span className="loader-dot h-1.5 w-1.5 rounded-full bg-brand-ink" />
+                <span className="loader-dot h-1.5 w-1.5 rounded-full bg-brand-ink" />
+                <span className="loader-dot h-1.5 w-1.5 rounded-full bg-brand-ink" />
+              </span>
+            </span>
+          ) : (
+            "Найти ответ"
+          )}
         </button>
       </form>
 
       {error ? <p className="mt-3 text-sm text-red-600">{error}</p> : null}
 
+      {loading ? (
+        <section className="mt-4 rounded-xl border border-slate-800 bg-slate-900 p-4">
+          <div className="h-4 w-16 animate-pulse rounded bg-slate-700" />
+          <div className="mt-3 space-y-2">
+            <div className="h-3 w-full animate-pulse rounded bg-slate-800" />
+            <div className="h-3 w-5/6 animate-pulse rounded bg-slate-800" />
+            <div className="h-3 w-4/6 animate-pulse rounded bg-slate-800" />
+          </div>
+        </section>
+      ) : null}
+
       {answer ? (
-        <section className="mt-4 rounded-xl border border-line bg-white p-4">
-          <h3 className="text-sm font-semibold text-slate-900">Ответ</h3>
-          <p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{answer}</p>
+        <section className="mt-4 rounded-xl border border-slate-800 bg-slate-900 p-4">
+          <h3 className="text-sm font-semibold text-slate-100">Ответ</h3>
+          <p className="mt-2 whitespace-pre-wrap text-sm text-slate-300">{answer}</p>
 
           {sources.length > 0 ? (
             <div className="mt-4 space-y-2">
@@ -112,11 +134,11 @@ export function SearchForm() {
               {sources.map((source) => (
                 <details
                   key={source.id}
-                  className={`rounded-lg border p-3 ${
-                    source.source_index && citedSourceIndexes.includes(source.source_index)
-                      ? "border-emerald-300 bg-emerald-50"
-                      : "border-line bg-surface"
-                  }`}
+                    className={`rounded-lg border p-3 ${
+                      source.source_index && citedSourceIndexes.includes(source.source_index)
+                      ? "border-cyan-400/50 bg-cyan-500/10"
+                      : "border-slate-800 bg-slate-950"
+                    }`}
                 >
                   <summary className="cursor-pointer text-sm font-medium marker:text-slate-400">
                     [{source.source_index ?? "?"}] {source.title}
@@ -124,7 +146,7 @@ export function SearchForm() {
                   <p className="mt-2 text-xs text-ink-soft">
                     Автор: {source.author_label ?? source.author_id} · {new Date(source.created_at).toLocaleDateString("ru-RU")}
                   </p>
-                  <p className="mt-2 text-sm text-slate-700">{source.original_text}</p>
+                  <p className="mt-2 text-sm text-slate-300">{source.original_text}</p>
                 </details>
               ))}
             </div>
