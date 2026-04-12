@@ -1,0 +1,94 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: projectbaseai-app
+    depends_on:
+      - kong
+    environment:
+      NEXT_PUBLIC_SUPABASE_URL: http://localhost:8000
+      SUPABASE_URL_INTERNAL: http://kong:8000
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_ANON_KEY}
+      FACT_DUPLICATE_THRESHOLD: 0.92
+      FACT_SEARCH_MATCH_THRESHOLD: 0.75
+      LLM_PROVIDER: local
+      LLM_BASE_URL: http://host.docker.internal:1234
+      LLM_MODEL: local-model
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  db:
+    image: supabase/postgres:15.8.1.060
+    container_name: projectbaseai-db
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${SUPABASE_JWT_SECRET}
+    ports:
+      - "54322:5432"
+    volumes:
+      - projectbaseai-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  auth:
+    image: supabase/gotrue:v2.177.0
+    container_name: projectbaseai-auth
+    depends_on:
+      - db
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://localhost:8000
+      GOTRUE_SITE_URL: http://localhost:3000
+      GOTRUE_URI_ALLOW_LIST: http://localhost:3000
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_SMTP_HOST: inbucket
+      GOTRUE_SMTP_PORT: 2500
+      GOTRUE_SMTP_USER: test
+      GOTRUE_SMTP_PASS: test
+      GOTRUE_SMTP_ADMIN_EMAIL: admin@example.com
+    restart: unless-stopped
+
+  rest:
+    image: postgrest/postgrest:v12.2.0
+    container_name: projectbaseai-rest
+    depends_on:
+      - db
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET}
+      PGRST_SERVER_PORT: 3000
+    restart: unless-stopped
+
+  kong:
+    image: kong:2.8.1
+    container_name: projectbaseai-kong
+    depends_on:
+      - auth
+      - rest
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./docker/kong.yml:/home/kong/kong.yml:ro
+    restart: unless-stopped
+
+volumes:
+  projectbaseai-db-data:
