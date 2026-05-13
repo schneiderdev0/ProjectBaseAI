@@ -1,9 +1,10 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { useToast } from "@/components/toast-provider";
 import { getErrorMessage, parseApiResponse } from "@/lib/client-api";
+import { pollJobUntilTerminal, type BackgroundJob } from "@/lib/client-jobs";
 import { getStoredLlmBaseUrl, LLM_STORAGE_EVENT } from "@/lib/client-llm";
 
 type CreatedFact = {
@@ -12,14 +13,36 @@ type CreatedFact = {
   tags: string[];
 };
 
+type FactJobResult =
+  | {
+      outcome: "facts_created";
+      fact: CreatedFact | null;
+      facts: CreatedFact[];
+      createdCount: number;
+    }
+  | {
+      outcome: "duplicate_conflict";
+      message: string;
+      duplicate: { title: string };
+      chunks: number;
+    };
+
 export function AddFactForm() {
   const [text, setText] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [createdFact, setCreatedFact] = useState<CreatedFact | null>(null);
   const [llmBaseUrl, setLlmBaseUrl] = useState("");
   const { showToast } = useToast();
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -34,11 +57,170 @@ export function AddFactForm() {
     };
   }, []);
 
+  const applyFactsCreated = useCallback(
+    (data: Extract<FactJobResult, { outcome: "facts_created" }>) => {
+      if (!mounted.current) {
+        return;
+      }
+      setCreatedFact(data.fact ?? data.facts[0] ?? null);
+      const createdCount = data.createdCount ?? data.facts.length;
+      setStatus(createdCount > 1 ? `Сохранено ${createdCount} фактов` : "Факт добавлен в базу знаний");
+      showToast(createdCount > 1 ? `Сохранено ${createdCount} фактов` : "Факт добавлен в базу знаний", "success");
+      setText("");
+    },
+    [showToast],
+  );
+
+  const runDuplicateForceSave = useCallback(
+    async (bodyText: string, url: string) => {
+      const forceResponse = await fetch("/api/facts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ text: bodyText, forceSave: true, llmBaseUrl: url }),
+      });
+
+      const forcedPayload = await parseApiResponse<{ jobId: string }>(forceResponse);
+      if (!forcedPayload.ok) {
+        const message = getErrorMessage(forcedPayload.error, "Не удалось сохранить факт");
+        if (mounted.current) {
+          setError(message);
+          showToast(message, "error");
+        }
+        return;
+      }
+
+      if (!forcedPayload.data.jobId) {
+        return;
+      }
+
+      if (mounted.current) {
+        setStatus("Повторное сохранение, факты в обработке…");
+      }
+
+      const polled = await pollJobUntilTerminal(forcedPayload.data.jobId);
+      if (!polled.ok) {
+        const message = getErrorMessage(polled.error, "Не удалось дождаться результата");
+        if (mounted.current) {
+          setError(message);
+          showToast(message, "error");
+        }
+        return;
+      }
+
+      const job = polled.data.job;
+      if (job.status === "failed") {
+        if (mounted.current) {
+          setError(job.error_message ?? "Ошибка обработки");
+          showToast(job.error_message ?? "Ошибка обработки", "error");
+        }
+        return;
+      }
+
+      const r = job.result as FactJobResult | null;
+      if (r?.outcome === "facts_created") {
+        applyFactsCreated(r);
+      } else if (mounted.current) {
+        setError("Неожиданный результат после повторного сохранения");
+        showToast("Неожиданный результат после повторного сохранения", "error");
+      }
+    },
+    [applyFactsCreated, showToast],
+  );
+
+  const finalizeFactJob = useCallback(
+    async (job: BackgroundJob) => {
+      const payload = job.payload as { text?: string; llmBaseUrl?: string | null };
+      const bodyText = payload.text?.trim() ?? "";
+      const url = payload.llmBaseUrl ?? "";
+
+      if (job.status === "failed") {
+        if (mounted.current) {
+          setError(job.error_message ?? "Ошибка обработки");
+          showToast(job.error_message ?? "Ошибка обработки", "error");
+        }
+        return;
+      }
+
+      const result = job.result as FactJobResult | null;
+      if (!result || typeof result !== "object" || !("outcome" in result)) {
+        if (mounted.current) {
+          setError("Пустой результат задачи");
+          showToast("Пустой результат задачи", "error");
+        }
+        return;
+      }
+
+      if (result.outcome === "duplicate_conflict") {
+        const proceed = window.confirm(
+          `${result.message}\n\nНайдено: ${result.duplicate?.title ?? "без названия"}\n\nСохранить все равно?`,
+        );
+        if (!proceed) {
+          if (mounted.current) {
+            showToast("Сохранение отменено", "info");
+            setStatus(null);
+          }
+          return;
+        }
+        await runDuplicateForceSave(bodyText, url);
+        return;
+      }
+
+      if (result.outcome === "facts_created") {
+        applyFactsCreated(result);
+      }
+    },
+    [applyFactsCreated, runDuplicateForceSave, showToast],
+  );
+
+  const waitForQueuedFactJob = useCallback(
+    async (jobId: string) => {
+      const polled = await pollJobUntilTerminal(jobId);
+      if (!polled.ok) {
+        const message = getErrorMessage(polled.error, "Не удалось дождаться результата");
+        if (mounted.current) {
+          setError(message);
+          showToast(message, "error");
+        }
+        return;
+      }
+      await finalizeFactJob(polled.data.job);
+    },
+    [finalizeFactJob, showToast],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      const res = await fetch("/api/jobs?incomplete=1&job_type=fact_create&limit=1");
+      const payload = await parseApiResponse<{ jobs: Array<{ id: string }> }>(res);
+      if (!payload.ok || cancelled || !mounted.current) {
+        return;
+      }
+      const id = payload.data.jobs?.[0]?.id;
+      if (!id) {
+        return;
+      }
+      setBusy(true);
+      setStatus("Факты в обработке…");
+      await waitForQueuedFactJob(id);
+      if (!cancelled && mounted.current) {
+        setBusy(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [waitForQueuedFactJob]);
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
     setStatus(null);
-    setLoading(true);
+    setBusy(true);
 
     const response = await fetch("/api/facts", {
       method: "POST",
@@ -48,77 +230,30 @@ export function AddFactForm() {
       body: JSON.stringify({ text, llmBaseUrl }),
     });
 
-    const payload = await parseApiResponse<{
-      fact: CreatedFact | null;
-      facts: CreatedFact[];
-      createdCount: number;
-    }>(response);
-
-    if (!payload.ok && response.status === 409) {
-      const duplicate = (payload.error.details as { duplicate?: { title?: string } } | undefined)?.duplicate;
-      const proceed = window.confirm(
-        `${payload.error.message ?? "Похожий факт уже существует."}\n\nНайдено: ${duplicate?.title ?? "без названия"}\n\nСохранить все равно?`,
-      );
-
-      if (!proceed) {
-        setLoading(false);
-        showToast("Сохранение отменено", "info");
-        return;
-      }
-
-      const forceResponse = await fetch("/api/facts", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ text, forceSave: true, llmBaseUrl }),
-      });
-
-      const forcedPayload = await parseApiResponse<{
-        fact: CreatedFact | null;
-        facts: CreatedFact[];
-        createdCount: number;
-      }>(forceResponse);
-
-      if (!forcedPayload.ok) {
-        const message = getErrorMessage(forcedPayload.error, "Не удалось сохранить факт");
-        setError(message);
-        showToast(message, "error");
-        setLoading(false);
-        return;
-      }
-
-      setCreatedFact(forcedPayload.data.fact ?? forcedPayload.data.facts[0] ?? null);
-      setStatus(
-        forcedPayload.data.createdCount > 1
-          ? `Похожие факты найдены, но сохранено ${forcedPayload.data.createdCount} фрагментов.`
-          : "Похожий факт найден, но новый факт сохранен.",
-      );
-      showToast(
-        forcedPayload.data.createdCount > 1
-          ? `Сохранено ${forcedPayload.data.createdCount} фрагментов`
-          : "Похожий факт найден, но сохранение выполнено",
-        "success",
-      );
-      setText("");
-      setLoading(false);
-      return;
-    }
+    const payload = await parseApiResponse<{ jobId: string }>(response);
 
     if (!payload.ok) {
       const message = getErrorMessage(payload.error, "Не удалось сохранить факт");
       setError(message);
       showToast(message, "error");
-      setLoading(false);
+      setBusy(false);
       return;
     }
 
-    setCreatedFact(payload.data.fact ?? payload.data.facts[0] ?? null);
-    const createdCount = payload.data.createdCount ?? payload.data.facts.length;
-    setStatus(createdCount > 1 ? `Сохранено ${createdCount} фактов` : "Факт добавлен в базу знаний");
-    showToast(createdCount > 1 ? `Сохранено ${createdCount} фактов` : "Факт добавлен в базу знаний", "success");
-    setText("");
-    setLoading(false);
+    if (response.status !== 202 || !payload.data.jobId) {
+      setError("Сервер не вернул задачу на обработку");
+      showToast("Сервер не вернул задачу на обработку", "error");
+      setBusy(false);
+      return;
+    }
+
+    setStatus("Текст принят, факты в обработке…");
+    showToast("Факты поставлены в очередь", "info");
+
+    await waitForQueuedFactJob(payload.data.jobId);
+    if (mounted.current) {
+      setBusy(false);
+    }
   };
 
   return (
@@ -133,10 +268,10 @@ export function AddFactForm() {
       />
       <button
         type="submit"
-        disabled={loading}
+        disabled={busy}
         className="rounded-xl bg-cyan-400 px-4 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {loading ? (
+        {busy ? (
           <span className="inline-flex items-center gap-2">
             Сохранение
             <span className="flex items-center gap-1">
@@ -150,7 +285,7 @@ export function AddFactForm() {
         )}
       </button>
 
-      {status ? <p className="text-sm text-emerald-700">{status}</p> : null}
+      {status ? <p className="text-sm text-emerald-200">{status}</p> : null}
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
 
       {createdFact ? (

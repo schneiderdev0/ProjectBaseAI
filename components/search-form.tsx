@@ -1,9 +1,10 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { useToast } from "@/components/toast-provider";
 import { getErrorMessage, parseApiResponse } from "@/lib/client-api";
+import { pollJobUntilTerminal, type BackgroundJob } from "@/lib/client-jobs";
 import { getStoredLlmBaseUrl, LLM_STORAGE_EVENT } from "@/lib/client-llm";
 
 type SearchSource = {
@@ -16,11 +17,21 @@ type SearchSource = {
   created_at: string;
 };
 
-type SearchData = {
-  answer?: string;
-  sources?: SearchSource[];
-  citedSourceIndexes?: number[];
-};
+type SearchJobResult =
+  | {
+      outcome: "no_match";
+      answer: string;
+      sources: SearchSource[];
+      citedSourceIndexes: number[];
+      mode: "no_match";
+    }
+  | {
+      outcome: "search_result";
+      answer: string;
+      sources: SearchSource[];
+      citedSourceIndexes: number[];
+      mode: string;
+    };
 
 export function SearchForm() {
   const [query, setQuery] = useState("");
@@ -28,9 +39,18 @@ export function SearchForm() {
   const [sources, setSources] = useState<SearchSource[]>([]);
   const [citedSourceIndexes, setCitedSourceIndexes] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
   const [llmBaseUrl, setLlmBaseUrl] = useState("");
   const { showToast } = useToast();
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -45,10 +65,103 @@ export function SearchForm() {
     };
   }, []);
 
+  const applySearchResult = useCallback(
+    (result: SearchJobResult) => {
+      if (!mounted.current) {
+        return;
+      }
+      setAnswer(result.answer ?? null);
+      setSources(result.sources ?? []);
+      setCitedSourceIndexes(result.citedSourceIndexes ?? []);
+      if ((result.sources ?? []).length === 0) {
+        showToast("В базе нет информации по этому вопросу", "info");
+      } else {
+        showToast("Ответ готов", "success");
+      }
+    },
+    [showToast],
+  );
+
+  const finalizeSearchJob = useCallback(
+    async (job: BackgroundJob) => {
+      if (job.status === "failed") {
+        if (mounted.current) {
+          setError(job.error_message ?? "Ошибка поиска");
+          showToast(job.error_message ?? "Ошибка поиска", "error");
+          setAnswer(null);
+          setSources([]);
+          setCitedSourceIndexes([]);
+        }
+        return;
+      }
+
+      const result = job.result as SearchJobResult | null;
+      if (!result || typeof result !== "object" || !("outcome" in result)) {
+        if (mounted.current) {
+          setError("Пустой результат задачи");
+          showToast("Пустой результат задачи", "error");
+        }
+        return;
+      }
+
+      if (result.outcome === "no_match" || result.outcome === "search_result") {
+        applySearchResult(result);
+      }
+    },
+    [applySearchResult, showToast],
+  );
+
+  const waitForQueuedSearchJob = useCallback(
+    async (jobId: string) => {
+      const polled = await pollJobUntilTerminal(jobId);
+      if (!polled.ok) {
+        const message = getErrorMessage(polled.error, "Не удалось выполнить поиск");
+        if (mounted.current) {
+          setError(message);
+          showToast(message, "error");
+          setAnswer(null);
+          setSources([]);
+          setCitedSourceIndexes([]);
+        }
+        return;
+      }
+      await finalizeSearchJob(polled.data.job);
+    },
+    [finalizeSearchJob, showToast],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      const res = await fetch("/api/jobs?incomplete=1&job_type=search_answer&limit=1");
+      const payload = await parseApiResponse<{ jobs: Array<{ id: string }> }>(res);
+      if (!payload.ok || cancelled || !mounted.current) {
+        return;
+      }
+      const id = payload.data.jobs?.[0]?.id;
+      if (!id) {
+        return;
+      }
+      setBusy(true);
+      setStatus("Ваш вопрос в обработке…");
+      await waitForQueuedSearchJob(id);
+      if (!cancelled && mounted.current) {
+        setBusy(false);
+        setStatus(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [waitForQueuedSearchJob]);
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setLoading(true);
+    setBusy(true);
     setError(null);
+    setStatus(null);
 
     const response = await fetch("/api/search", {
       method: "POST",
@@ -58,7 +171,8 @@ export function SearchForm() {
       body: JSON.stringify({ query, llmBaseUrl }),
     });
 
-    const payload = await parseApiResponse<SearchData>(response);
+    const payload = await parseApiResponse<{ jobId: string }>(response);
+
     if (!payload.ok) {
       const message = getErrorMessage(payload.error, "Не удалось выполнить поиск");
       setError(message);
@@ -66,17 +180,25 @@ export function SearchForm() {
       setAnswer(null);
       setSources([]);
       setCitedSourceIndexes([]);
-      setLoading(false);
+      setBusy(false);
       return;
     }
 
-    setAnswer(payload.data.answer ?? null);
-    setSources(payload.data.sources ?? []);
-    setCitedSourceIndexes(payload.data.citedSourceIndexes ?? []);
-    if ((payload.data.sources ?? []).length === 0) {
-      showToast("В базе нет информации по этому вопросу", "info");
+    if (response.status !== 202 || !payload.data.jobId) {
+      setError("Сервер не вернул задачу на обработку");
+      showToast("Сервер не вернул задачу на обработку", "error");
+      setBusy(false);
+      return;
     }
-    setLoading(false);
+
+    setStatus("Вопрос принят, ищем ответ…");
+    showToast("Поиск поставлен в очередь", "info");
+
+    await waitForQueuedSearchJob(payload.data.jobId);
+    if (mounted.current) {
+      setBusy(false);
+      setStatus(null);
+    }
   };
 
   return (
@@ -92,10 +214,10 @@ export function SearchForm() {
         />
         <button
           type="submit"
-          disabled={loading}
+          disabled={busy}
           className="rounded-xl bg-cyan-400 px-4 py-2 text-sm font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {loading ? (
+          {busy ? (
             <span className="inline-flex items-center gap-2">
               Поиск
               <span className="flex items-center gap-1">
@@ -110,11 +232,13 @@ export function SearchForm() {
         </button>
       </form>
 
+      {status ? <p className="mt-2 text-sm text-cyan-200/90">{status}</p> : null}
       {error ? <p className="mt-3 text-sm text-red-600">{error}</p> : null}
 
-      {loading ? (
+      {busy ? (
         <section className="mt-4 rounded-xl border border-slate-800 bg-slate-900 p-4">
-          <div className="h-4 w-16 animate-pulse rounded bg-slate-700" />
+          <p className="text-sm text-slate-400">Ответ формируется, это может занять до минуты…</p>
+          <div className="mt-3 h-4 w-16 animate-pulse rounded bg-slate-700" />
           <div className="mt-3 space-y-2">
             <div className="h-3 w-full animate-pulse rounded bg-slate-800" />
             <div className="h-3 w-5/6 animate-pulse rounded bg-slate-800" />
@@ -123,7 +247,7 @@ export function SearchForm() {
         </section>
       ) : null}
 
-      {answer ? (
+      {answer && !busy ? (
         <section className="mt-4 rounded-xl border border-slate-800 bg-slate-900 p-4">
           <h3 className="text-sm font-semibold text-slate-100">Ответ</h3>
           <p className="mt-2 whitespace-pre-wrap text-sm text-slate-300">{answer}</p>
@@ -134,17 +258,18 @@ export function SearchForm() {
               {sources.map((source) => (
                 <details
                   key={source.id}
-                    className={`rounded-lg border p-3 ${
-                      source.source_index && citedSourceIndexes.includes(source.source_index)
+                  className={`rounded-lg border p-3 ${
+                    source.source_index && citedSourceIndexes.includes(source.source_index)
                       ? "border-cyan-400/50 bg-cyan-500/10"
                       : "border-slate-800 bg-slate-950"
-                    }`}
+                  }`}
                 >
                   <summary className="cursor-pointer text-sm font-medium marker:text-slate-400">
                     [{source.source_index ?? "?"}] {source.title}
                   </summary>
                   <p className="mt-2 text-xs text-ink-soft">
-                    Автор: {source.author_label ?? source.author_id} · {new Date(source.created_at).toLocaleDateString("ru-RU")}
+                    Автор: {source.author_label ?? source.author_id} ·{" "}
+                    {new Date(source.created_at).toLocaleDateString("ru-RU")}
                   </p>
                   <p className="mt-2 text-sm text-slate-300">{source.original_text}</p>
                 </details>

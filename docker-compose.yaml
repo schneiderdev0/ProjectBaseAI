@@ -1,42 +1,98 @@
+networks:
+  internal:
+    name: projectbaseai_internal
+    driver: bridge
+
 services:
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: http://localhost:8000
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_ANON_KEY}
     container_name: projectbaseai-app
     depends_on:
       - kong
+      - ollama
+    networks:
+      - internal
     environment:
       NEXT_PUBLIC_SUPABASE_URL: http://localhost:8000
-      SUPABASE_URL_INTERNAL: http://kong:8000
+      SUPABASE_SERVER_URL: http://kong:8000
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_ANON_KEY}
       FACT_DUPLICATE_THRESHOLD: 0.92
       FACT_SEARCH_MATCH_THRESHOLD: 0.75
-      LLM_PROVIDER: local
-      LLM_BASE_URL: http://host.docker.internal:1234
-      LLM_MODEL: local-model
+      LLM_ENABLED: ${LLM_ENABLED:-true}
+      LLM_BASE_URL: http://ollama:11434
+      LLM_MODEL: ${LLM_MODEL:-gemma3:4b}
+      LLM_EMBEDDING_MODEL: ${LLM_EMBEDDING_MODEL:-nomic-embed-text}
+    dns_opt:
+      - ndots:1
     ports:
       - "3000:3000"
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: projectbaseai-ollama
+    networks:
+      - internal
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        ollama serve &
+        sleep 3
+        ollama pull ${LLM_MODEL:-gemma3:4b}
+        ollama pull ${LLM_EMBEDDING_MODEL:-nomic-embed-text}
+        wait
+    volumes:
+      - ollama-data:/root/.ollama
+    ports:
+      - "11434:11434"
     restart: unless-stopped
 
   db:
     image: supabase/postgres:15.8.1.060
     container_name: projectbaseai-db
+    networks:
+      - internal
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supabase_password}
       POSTGRES_DB: postgres
       JWT_SECRET: ${SUPABASE_JWT_SECRET}
     ports:
       - "54322:5432"
     volumes:
       - projectbaseai-db-data:/var/lib/postgresql/data
+      - ./docker/zz-set-passwords.sh:/docker-entrypoint-initdb.d/zz-set-passwords.sh
+      # После zz-set-passwords (лексикографически zz99 > zz-set): таблица facts и match_facts.
+      # Только при первом создании тома; для уже существующей БД см. README.
+      - ./supabase/migrations/20260412162000_init_facts.sql:/docker-entrypoint-initdb.d/zz99_init_facts.sql
+      - ./supabase/migrations/20260514120000_background_jobs.sql:/docker-entrypoint-initdb.d/zz100_background_jobs.sql
+    restart: unless-stopped
+
+  # Mailpit под именем inbucket: письма GoTrue никуда «в мир» не уходят, но SMTP-хост должен существовать.
+  inbucket:
+    image: axllent/mailpit:latest
+    container_name: projectbaseai-inbucket
+    networks:
+      - internal
+    command:
+      - --smtp=0.0.0.0:2500
+      - --smtp-auth-accept-any
+    ports:
+      - "8025:8025"
     restart: unless-stopped
 
   auth:
     image: supabase/gotrue:v2.177.0
     container_name: projectbaseai-auth
+    networks:
+      - internal
     depends_on:
       - db
+      - inbucket
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -45,13 +101,15 @@ services:
       GOTRUE_URI_ALLOW_LIST: http://localhost:3000
       GOTRUE_DISABLE_SIGNUP: "false"
       GOTRUE_DB_DRIVER: postgres
-      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD:-supabase_password}@db:5432/postgres
       GOTRUE_JWT_SECRET: ${SUPABASE_JWT_SECRET}
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_EXP: 3600
+      # false отключает весь email-провайдер → нельзя войти по email+паролю (422 email_provider_disabled).
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      # Регистрация без письма: пользователь сразу подтверждён; письма (если будут) — только в Mailpit.
       GOTRUE_MAILER_AUTOCONFIRM: "true"
       GOTRUE_SMTP_HOST: inbucket
       GOTRUE_SMTP_PORT: 2500
@@ -63,10 +121,12 @@ services:
   rest:
     image: postgrest/postgrest:v12.2.0
     container_name: projectbaseai-rest
+    networks:
+      - internal
     depends_on:
       - db
     environment:
-      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD:-supabase_password}@db:5432/postgres
       PGRST_DB_SCHEMAS: public
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET}
@@ -76,14 +136,20 @@ services:
   kong:
     image: kong:2.8.1
     container_name: projectbaseai-kong
+    networks:
+      - internal
     depends_on:
       - auth
       - rest
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /home/kong/kong.yml
-      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_DNS_RESOLVER: 127.0.0.11
+      KONG_DNS_ORDER: A,CNAME
       KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth
+    # ndots:0 (Docker Desktop) отправляет «auth» на DNS хоста → NXDOMAIN; ndots:1 — сначала search/internal.
+    dns_opt:
+      - ndots:1
     ports:
       - "8000:8000"
     volumes:
@@ -92,3 +158,4 @@ services:
 
 volumes:
   projectbaseai-db-data:
+  ollama-data:

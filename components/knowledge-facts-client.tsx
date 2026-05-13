@@ -181,7 +181,7 @@ export function KnowledgeFactsClient({ initialFacts, currentUserId }: Props) {
                       type="button"
                       onClick={() => removeFact(fact.id)}
                       disabled={isLoading}
-                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-60"
+                      className="rounded-lg border border-red-900/70 bg-red-950/90 px-3 py-2 text-sm font-medium text-red-200/90 transition hover:border-red-800 hover:bg-red-950 disabled:opacity-60"
                     >
                       {isLoading ? "Удаление..." : "Удалить"}
                     </button>

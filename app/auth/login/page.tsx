@@ -45,7 +45,7 @@ export default function LoginPage() {
       <p className="mt-2 text-sm text-slate-400">Войдите, чтобы получить доступ к базе знаний команды.</p>
       {registered ? (
         <p className="mt-2 rounded-lg border border-cyan-400/50 bg-cyan-500/10 px-3 py-2 text-sm text-cyan-100">
-          Аккаунт создан. Подтвердите email, если это требуется в настройках Supabase.
+          Аккаунт создан. Войдите с тем же email и паролем.
         </p>
       ) : null}
 

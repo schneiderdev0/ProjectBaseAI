@@ -1,18 +1,11 @@
-import { NextRequest } from "next/server";
+import { NextRequest, after } from "next/server";
 
 import { requireAuth } from "@/lib/api";
-import { createEmbedding, normalizeWithGemini, splitFactsWithGemini } from "@/lib/ai";
-import { env } from "@/lib/env";
+import { processFactBackgroundJob } from "@/lib/jobs/run-background-job";
 import { apiError, apiSuccess } from "@/lib/http";
-import {
-  buildKeywordSearchOrFilter,
-  getZeroEmbedding,
-  normalizeFactText,
-  splitTextIntoFactChunks,
-  textSimilarity,
-  toVectorLiteral,
-  type FactSource,
-} from "@/lib/facts";
+import { buildKeywordSearchOrFilter, type FactSource } from "@/lib/facts";
+
+export const dynamic = "force-dynamic";
 
 type CreateFactInput = {
   text?: string;
@@ -80,113 +73,45 @@ export async function POST(request: NextRequest) {
     return apiError({ code: "bad_request", message: "Text is too long" });
   }
 
-  const aiOptions = { llmBaseUrl: payload.llmBaseUrl };
-
-  const aiSplitFacts = await splitFactsWithGemini(text, aiOptions);
-  const chunks = aiSplitFacts ?? splitTextIntoFactChunks(text);
-  if (!aiSplitFacts) {
-    console.warn("[facts] fallback to local chunking");
+  const {
+    data: { session },
+  } = await auth.supabase.auth.getSession();
+  if (!session?.access_token) {
+    return apiError({
+      code: "unauthorized",
+      message: "Нет активной сессии для фоновой обработки. Войдите снова.",
+      status: 401,
+    });
   }
 
-  const useModelNormalization = chunks.length <= 4;
-  if (!useModelNormalization) {
-    console.warn("[facts] too many chunks; using local normalization to reduce AI quota usage");
-  }
-  if (chunks.length === 0) {
-    return apiError({ code: "bad_request", message: "Text is empty" });
-  }
+  const { data: jobRow, error: jobError } = await auth.supabase
+    .from("background_jobs")
+    .insert({
+      user_id: auth.user.id,
+      job_type: "fact_create",
+      status: "pending",
+      payload: {
+        text,
+        source: payload.source ?? "manual",
+        forceSave: payload.forceSave ?? false,
+        llmBaseUrl: payload.llmBaseUrl ?? null,
+      },
+    })
+    .select("id")
+    .single();
 
-  const { data: recentFacts, error: recentFactsError } = await auth.supabase
-    .from("facts")
-    .select("id,normalized_text,title")
-    .eq("is_deleted", false)
-    .order("created_at", { ascending: false })
-    .limit(50);
-
-  if (recentFactsError) {
+  if (jobError || !jobRow) {
     return apiError({
       code: "db_error",
-      message: recentFactsError.message,
+      message: jobError?.message ?? "Не удалось создать задачу",
     });
   }
 
-  const recentNormalized = (recentFacts ?? []).map((fact) => fact.normalized_text);
-  const preparedChunks = chunks.map((chunk) => {
-    const localNormalized = normalizeFactText(chunk);
-    return {
-      raw: chunk,
-      localNormalized,
-    };
-  });
-
-  const duplicate = preparedChunks.find(({ localNormalized }) => {
-    return recentNormalized.some((existingText) => {
-      return textSimilarity(existingText, localNormalized.normalized_text) >= env.factDuplicateThreshold;
-    });
-  });
-
-  if (duplicate && !payload.forceSave) {
-    return apiError({
-      code: "conflict",
-      message: "Похожий факт уже существует. Сохранить все равно?",
-      status: 409,
-      details: { duplicate: { title: duplicate.localNormalized.title }, chunks: chunks.length },
-    });
-  }
-
-  const rowsToInsert: Array<{
-    author_id: string;
-    title: string;
-    original_text: string;
-    normalized_text: string;
-    tags: string[];
-    source: FactSource;
-    embedding: string;
-  }> = [];
-
-  for (const chunk of chunks) {
-    const normalizedByModel = useModelNormalization ? await normalizeWithGemini(chunk, aiOptions) : null;
-    const normalized = normalizedByModel ?? normalizeFactText(chunk);
-    if (!normalizedByModel) {
-      console.warn("[facts] fallback to local normalization");
-    }
-
-    const embedding = await createEmbedding(normalized.normalized_text, aiOptions);
-    if (!embedding) {
-      console.warn("[facts] fallback to zero embedding");
-    }
-
-    rowsToInsert.push({
-      author_id: auth.user.id,
-      title: normalized.title,
-      original_text: chunk,
-      normalized_text: normalized.normalized_text,
-      tags: normalized.tags,
-      source: payload.source ?? "manual",
-      embedding: embedding ? toVectorLiteral(embedding) : getZeroEmbedding(),
-    });
-  }
-
-  const { data: createdFacts, error: createError } = await auth.supabase
-    .from("facts")
-    .insert(rowsToInsert)
-    .select("id,title,original_text,normalized_text,tags,source,author_id,created_at,updated_at")
-    .order("created_at", { ascending: false });
-
-  if (createError) {
-    return apiError({
-      code: "db_error",
-      message: createError.message,
-    });
-  }
-
-  const facts = createdFacts ?? [];
-  return apiSuccess(
-    {
-      fact: facts[0] ?? null,
-      facts,
-      createdCount: facts.length,
-    },
-    201,
+  after(() =>
+    processFactBackgroundJob(jobRow.id, session.access_token).catch((error) => {
+      console.error("[jobs] after fact job", error);
+    }),
   );
+
+  return apiSuccess({ jobId: jobRow.id, queued: true }, 202);
 }

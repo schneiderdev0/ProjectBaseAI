@@ -1,9 +1,41 @@
 _format_version: "2.1"
 _transform: true
 
+# Браузер ходит с localhost:3000 на localhost:8000 — без CORS запросы к auth/rest блокируются.
 services:
   - name: auth-v1
-    url: http://auth:9999/
+    # container_name — стабильное имя в общей сети compose (см. docker-compose.yaml)
+    url: http://projectbaseai-auth:9999/
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "http://localhost:3000"
+            - "http://127.0.0.1:3000"
+          credentials: true
+          max_age: 3600
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+            - HEAD
+          headers:
+            - Accept
+            - Accept-Language
+            - Accept-Profile
+            - Authorization
+            - Content-Type
+            - Prefer
+            - Range
+            - apikey
+            - x-client-info
+            - x-supabase-api-version
+          exposed_headers:
+            - Content-Range
+            - Range
     routes:
       - name: auth-v1-all
         strip_path: true
@@ -11,7 +43,37 @@ services:
           - /auth/v1/
 
   - name: rest-v1
-    url: http://rest:3000/
+    url: http://projectbaseai-rest:3000/
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "http://localhost:3000"
+            - "http://127.0.0.1:3000"
+          credentials: true
+          max_age: 3600
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+            - HEAD
+          headers:
+            - Accept
+            - Accept-Language
+            - Accept-Profile
+            - Authorization
+            - Content-Type
+            - Prefer
+            - Range
+            - apikey
+            - x-client-info
+            - x-supabase-api-version
+          exposed_headers:
+            - Content-Range
+            - Range
     routes:
       - name: rest-v1-all
         strip_path: true

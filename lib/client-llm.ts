@@ -1,6 +1,6 @@
 export const LLM_STORAGE_KEY = "projectbaseai.llmBaseUrl";
 export const LLM_STORAGE_EVENT = "projectbaseai:llm-endpoint-changed";
-export const LLM_DEFAULT_BASE_URL = "http://127.0.0.1:1234";
+export const LLM_DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 
 export function getStoredLlmBaseUrl(): string {
   if (typeof window === "undefined") {

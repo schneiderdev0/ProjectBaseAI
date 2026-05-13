@@ -5,6 +5,8 @@ import { createEmbedding, normalizeWithGemini } from "@/lib/ai";
 import { normalizeFactText, toVectorLiteral } from "@/lib/facts";
 import { apiError, apiSuccess } from "@/lib/http";
 
+export const dynamic = "force-dynamic";
+
 type UpdateFactInput = {
   text?: string;
   llmBaseUrl?: string;

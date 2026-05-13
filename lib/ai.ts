@@ -1,12 +1,5 @@
 import { env } from "@/lib/env";
 
-const BLOCK_EMBEDDING_FOR_MS = 10 * 60 * 1000;
-const BLOCK_JSON_FOR_MS = 60 * 1000;
-const FORCED_LLM_BASE_URL = "https://softish-guy-signally.ngrok-free.dev";
-
-let embeddingBlockedUntil = 0;
-let jsonBlockedUntil = 0;
-
 const FACT_NORMALIZATION_PROMPT = `Ты — система структурирования базы знаний команды разработки.
 Получи факт и верни JSON без markdown-обертки:
 {"title":"...","normalized_text":"...","tags":[...]}
@@ -39,18 +32,42 @@ export type SynthesizedAnswer = {
   citationIndexes: number[];
 };
 
-type AiRuntimeOptions = {
+export type AiRuntimeOptions = {
   llmBaseUrl?: string;
 };
 
+/** В production (в т.ч. Docker) localhost в теле запроса означает «машина браузера», а не контейнер Next. */
+function isLoopbackLlmUrl(url: string): boolean {
+  const withScheme = /^https?:\/\//i.test(url) ? url : `http://${url}`;
+  try {
+    const { hostname } = new URL(withScheme);
+    const h = hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || h === "::1";
+  } catch {
+    return false;
+  }
+}
+
+function pickClientLlmBaseUrl(options?: AiRuntimeOptions): string | undefined {
+  const raw = options?.llmBaseUrl?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  if (process.env.NODE_ENV === "production" && isLoopbackLlmUrl(raw)) {
+    logAiWarning(
+      "игнорируется llmBaseUrl с localhost/127.0.0.1 в production — в Docker это адрес контейнера, а не LM Studio на хосте; используется LLM_BASE_URL сервера",
+    );
+    return undefined;
+  }
+  return raw;
+}
+
 export async function splitFactsWithGemini(
   text: string,
-  _options?: AiRuntimeOptions,
+  options?: AiRuntimeOptions,
 ): Promise<string[] | null> {
-  void _options;
-
   if (!canUseLlm()) {
-    logAiWarning("fact split skipped: no LLM provider available");
+    logAiWarning("fact split skipped: LLM is disabled");
     return null;
   }
 
@@ -71,7 +88,7 @@ export async function splitFactsWithGemini(
 Текст:
 ${text}`;
 
-  const raw = await requestJsonByProvider(prompt);
+  const raw = await requestLocalJson(prompt, options);
   if (!raw || typeof raw !== "object") {
     logAiWarning("fact split failed: invalid JSON payload");
     return null;
@@ -83,17 +100,15 @@ ${text}`;
 
 export async function normalizeWithGemini(
   text: string,
-  _options?: AiRuntimeOptions,
+  options?: AiRuntimeOptions,
 ): Promise<NormalizedFact | null> {
-  void _options;
-
   if (!canUseLlm()) {
-    logAiWarning("normalize skipped: no LLM provider available");
+    logAiWarning("normalize skipped: LLM is disabled");
     return null;
   }
 
   const prompt = `${FACT_NORMALIZATION_PROMPT}\n\nФакт: ${text}`;
-  const raw = await requestJsonByProvider(prompt);
+  const raw = await requestLocalJson(prompt, options);
 
   if (!raw || typeof raw !== "object") {
     logAiWarning("normalize failed: invalid JSON payload");
@@ -118,101 +133,23 @@ export async function normalizeWithGemini(
 
 export async function createEmbedding(
   text: string,
-  _options?: AiRuntimeOptions,
+  options?: AiRuntimeOptions,
 ): Promise<number[] | null> {
-  void _options;
-
-  if (shouldUseLocalProvider()) {
-    return requestLocalEmbedding(text);
-  }
-
-  if (!env.geminiApiKey) {
-    logAiWarning("embedding skipped: GEMINI_API_KEY is missing");
+  if (!env.llmEnabled) {
+    logAiWarning("embedding skipped: LLM is disabled");
     return null;
   }
 
-  if (Date.now() < embeddingBlockedUntil) {
-    return null;
-  }
-
-  const payload = {
-    content: {
-      parts: [{ text }],
-    },
-    outputDimensionality: 1536,
-  };
-
-  const primary = await requestEmbedding("gemini-embedding-001", payload);
-  if (primary) {
-    return primary;
-  }
-
-  const fallback = await requestEmbedding("text-embedding-004", payload);
-  return fallback;
-}
-
-async function requestEmbedding(
-  model: "gemini-embedding-001" | "text-embedding-004",
-  payload: {
-    content: { parts: Array<{ text: string }> };
-    outputDimensionality: number;
-  },
-): Promise<number[] | null> {
-  if (!env.geminiApiKey) {
-    return null;
-  }
-
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${env.geminiApiKey}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-    },
-  );
-
-  if (!response.ok) {
-    if (response.status === 404) {
-      embeddingBlockedUntil = Date.now() + BLOCK_EMBEDDING_FOR_MS;
-      logAiWarning(`embedding endpoint unavailable for model ${model}; disabling embeddings temporarily`);
-      return null;
-    }
-
-    if (response.status === 429) {
-      embeddingBlockedUntil = Date.now() + BLOCK_JSON_FOR_MS;
-    }
-
-    logAiWarning(`embedding request failed: ${response.status}`);
-    return null;
-  }
-
-  const responsePayload = (await response.json()) as {
-    embedding?: {
-      values?: number[];
-    };
-  };
-  const embedding = responsePayload.embedding?.values;
-
-  if (!embedding || embedding.length !== 1536) {
-    logAiWarning("embedding request failed: invalid vector size");
-    return null;
-  }
-
-  return embedding;
+  return requestLocalEmbedding(text, options);
 }
 
 export async function synthesizeAnswerWithGemini(
   query: string,
   facts: SearchFactForContext[],
-  _options?: AiRuntimeOptions,
+  options?: AiRuntimeOptions,
 ): Promise<SynthesizedAnswer | null> {
-  void _options;
-
   if (!canUseLlm()) {
-    logAiWarning("answer synthesis skipped: no LLM provider available");
+    logAiWarning("answer synthesis skipped: LLM is disabled");
     return null;
   }
 
@@ -240,7 +177,7 @@ ${context}
 
 Вопрос: ${query}`;
 
-  const raw = await requestJsonByProvider(prompt);
+  const raw = await requestLocalJson(prompt, options);
   if (!raw || typeof raw !== "object") {
     logAiWarning("answer synthesis failed: invalid JSON payload");
     return null;
@@ -258,70 +195,11 @@ ${context}
   };
 }
 
-async function requestGeminiJson(prompt: string): Promise<Record<string, unknown> | null> {
-  if (!env.geminiApiKey) {
-    return null;
-  }
-
-  if (Date.now() < jsonBlockedUntil) {
-    return null;
-  }
-
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.geminiApiKey}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: "application/json",
-        },
-      }),
-      cache: "no-store",
-    },
-  );
-
-  if (!response.ok) {
-    if (response.status === 429) {
-      jsonBlockedUntil = Date.now() + BLOCK_JSON_FOR_MS;
-    }
-
-    logAiWarning(`json generation failed: ${response.status}`);
-    return null;
-  }
-
-  const payload = (await response.json()) as {
-    candidates?: Array<{
-      content?: {
-        parts?: Array<{ text?: string }>;
-      };
-    }>;
-  };
-
-  const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawText) {
-    logAiWarning("json generation failed: empty response text");
-    return null;
-  }
-
-  try {
-    return JSON.parse(rawText) as Record<string, unknown>;
-  } catch {
-    logAiWarning("json generation failed: parse error");
-    return null;
-  }
-}
-
 async function requestLocalJson(
   prompt: string,
-  _options?: AiRuntimeOptions,
+  options?: AiRuntimeOptions,
 ): Promise<Record<string, unknown> | null> {
-  void _options;
-
-  const baseUrl = getLocalBaseUrl();
+  const baseUrl = getLocalBaseUrl(options);
 
   const openAiPayload = {
     model: env.llmModel,
@@ -337,15 +215,20 @@ async function requestLocalJson(
     },
   };
 
-  const response = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "ngrok-skip-browser-warning": "1",
-    },
-    body: JSON.stringify(openAiPayload),
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(openAiPayload),
+      cache: "no-store",
+    });
+  } catch (error) {
+    logAiWarning(`local generation network error (chat): ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 
   if (response.ok) {
     const parsed = await parseOpenAiJsonCompletion(response);
@@ -354,19 +237,24 @@ async function requestLocalJson(
     }
   }
 
-  const fallbackResponse = await fetch(`${baseUrl}/api/v1/chat`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "ngrok-skip-browser-warning": "1",
-    },
-    body: JSON.stringify({
-      model: env.llmModel,
-      input: prompt,
-      temperature: 0.1,
-    }),
-    cache: "no-store",
-  });
+  let fallbackResponse: Response;
+  try {
+    fallbackResponse = await fetch(`${baseUrl}/api/v1/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: env.llmModel,
+        input: prompt,
+        temperature: 0.1,
+      }),
+      cache: "no-store",
+    });
+  } catch (error) {
+    logAiWarning(`local generation network error (lm studio): ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 
   if (!fallbackResponse.ok) {
     logAiWarning(`local generation failed: ${fallbackResponse.status}`);
@@ -436,32 +324,19 @@ async function parseOpenAiJsonCompletion(response: Response): Promise<Record<str
   return parsed;
 }
 
-async function requestLocalEmbedding(text: string): Promise<number[] | null> {
+async function requestLocalEmbedding(text: string, options?: AiRuntimeOptions): Promise<number[] | null> {
   if (!env.llmEmbeddingModel) {
     return null;
   }
 
-  const baseUrl = getLocalBaseUrl();
+  const baseUrl = getLocalBaseUrl(options);
 
-  const response = await fetch(`${baseUrl}/v1/embeddings`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "ngrok-skip-browser-warning": "1",
-    },
-    body: JSON.stringify({
-      model: env.llmEmbeddingModel,
-      input: text,
-    }),
-    cache: "no-store",
-  });
-
-  if (!response.ok) {
-    const fallbackResponse = await fetch(`${baseUrl}/api/v1/embeddings`, {
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/v1/embeddings`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "ngrok-skip-browser-warning": "1",
       },
       body: JSON.stringify({
         model: env.llmEmbeddingModel,
@@ -469,6 +344,29 @@ async function requestLocalEmbedding(text: string): Promise<number[] | null> {
       }),
       cache: "no-store",
     });
+  } catch (error) {
+    logAiWarning(`local embedding network error: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+
+  if (!response.ok) {
+    let fallbackResponse: Response;
+    try {
+      fallbackResponse = await fetch(`${baseUrl}/api/v1/embeddings`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: env.llmEmbeddingModel,
+          input: text,
+        }),
+        cache: "no-store",
+      });
+    } catch (error) {
+      logAiWarning(`local embedding network error (fallback): ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
 
     if (!fallbackResponse.ok) {
       logAiWarning(`local embedding failed: ${fallbackResponse.status}`);
@@ -503,32 +401,16 @@ async function requestLocalEmbedding(text: string): Promise<number[] | null> {
 }
 
 function canUseLlm(): boolean {
-  if (shouldUseLocalProvider()) {
-    return true;
+  return env.llmEnabled;
+}
+
+function getLocalBaseUrl(options?: AiRuntimeOptions): string {
+  const fromRequest = pickClientLlmBaseUrl(options);
+  const base = (fromRequest ?? env.llmBaseUrl).replace(/\/+$/, "");
+  if (!base) {
+    throw new Error("LLM_BASE_URL is empty");
   }
-
-  return Boolean(env.geminiApiKey);
-}
-
-async function requestJsonByProvider(
-  prompt: string,
-  _options?: AiRuntimeOptions,
-): Promise<Record<string, unknown> | null> {
-  void _options;
-
-  if (shouldUseLocalProvider()) {
-    return requestLocalJson(prompt);
-  }
-
-  return requestGeminiJson(prompt);
-}
-
-function shouldUseLocalProvider(): boolean {
-  return true;
-}
-
-function getLocalBaseUrl(): string {
-  return FORCED_LLM_BASE_URL.replace(/\/+$/, "");
+  return base;
 }
 
 function normalizeEmbeddingDimensions(values: number[]): number[] {
